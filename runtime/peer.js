@@ -72,9 +72,10 @@ export async function runConfiguredPeer(flags) {
       enableWallet: true, enableRoleRequester: false, enableValidatorObserver: !devnet, enableTxApplyLogs: false });
     const options = { networkPrefix: mc.addressPrefix, derivationPath: mc.derivationPath };
     bus = new MainSettlementBus(mc, await walletAt(mc.keyPairPath, PeerWallet, options)); await bus.ready();
-    fanOutValidatorSends(bus.network);
+    const fanout = fanOutValidatorSends(bus.network, { config: bus.config, state: bus.state, wallet: bus.wallet,
+      journalPath: path.join(bus.config.storesDirectory, bus.config.storeName, 'fanout.jsonl') });
     if (devnet) {
-      await bus.network.tryConnect(config.validatorKey, 'validator');
+      for (const key of config.validatorKeys ?? [config.validatorKey]) await bus.network.tryConnect(key, 'validator');
       await until(() => bus.state.getAdminEntry(), 'local MSB synchronized');
       await until(() => bus.network.validatorConnectionManager.connectionCount() > 0, 'local MSB validator connection');
     }
@@ -98,6 +99,7 @@ export async function runConfiguredPeer(flags) {
     else if (config.rehearsal) pc.beaconOptions = { ...LAUNCH, coinStart: config.rehearsal.coinStart, lotteryBlocks: config.rehearsal.lotteryBlocks };
     peer = new Peer({ config: pc, msb: bus, wallet: await walletAt(pc.keyPairPath, Wallet, options),
       protocol: CoinProtocol, contract: CoinContract }); await peer.ready();
+    peer.validatorFanout = fanout;
     if (!persisted) fs.writeFileSync(bootstrapFile, peer.base.key.toString('hex') + '\n', { flag: 'wx', mode: 0o600 });
     if (relayConfig.serve || relayConfig.relays.length) {
       relay = new BlindRelay(peer, relayConfig); await relay.start(); peer.blindRelay = relay;

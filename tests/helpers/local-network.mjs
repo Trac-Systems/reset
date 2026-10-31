@@ -12,6 +12,7 @@ import PeerWallet from 'trac-wallet';
 import CoinProtocol from '../../contract/protocol.js';
 import CoinContract from '../../contract/contract.js';
 import { beaconOptions } from './chain.mjs';
+import { fanOutValidatorSends } from '../../runtime/fanout.js';
 
 export const sleep = ms => new Promise(r=>setTimeout(r,ms));
 export async function until(fn, label, timeout=15000) {
@@ -46,6 +47,25 @@ export async function localNetwork({ directory = path.resolve('.test-tmp'), clea
     const msg=await applyStateMessageFactory(w,b.config).buildCompleteAddAdminMessage(w.address,b.state.writingKey,await b.state.getIndexerSequenceState());
     await b.state.append(safeEncodeApplyOperation(msg));
     await until(()=>b.state.getAdminEntry(),'MSB admin');
+    b.testValidators = [b];
+    // Real, independently keyed MSB validators for the production fanout path.
+    // Fixture genesis/admission is appended locally, never sent to a live bus.
+    for (let i = 1; i <= 2; i++) {
+      const vw = await wallet(`msb-validator-${i}`, true);
+      const vc = new MsbConfig({ ...options, storesDirectory: path.join(root, `bus-validator-${i}`) }, createMsbConfig(MSB_ENV.DEVELOPMENT));
+      const validator = new MainSettlementBus(vc, vw); buses.push(validator); await validator.ready();
+      await validator.network.tryConnect(b.wallet.publicKey.toString('hex'), 'validator');
+      await until(() => validator.state.getAdminEntry(), 'validator replicated admin');
+      await fund(b, vw);
+      const factory = applyStateMessageFactory(b.wallet, b.config);
+      await b.state.append(safeEncodeApplyOperation(await factory.buildCompleteAppendWhitelistMessage(b.wallet.address, vw.address, await b.state.getIndexerSequenceState())));
+      await until(async () => (await b.state.getNodeEntry(vw.address))?.isWhitelisted, 'validator whitelisted');
+      const partial = await applyStateMessageFactory(vw, b.config).buildPartialAddWriterMessage(vw.address, validator.state.writingKey, await b.state.getIndexerSequenceState(), 'json');
+      const p = partial.rao;
+      await b.state.append(safeEncodeApplyOperation(await factory.buildCompleteAddWriterMessage(vw.address, p.tx, p.txv, p.iw, p.in, p.is)));
+      await until(async () => (await validator.state.getNodeEntry(vw.address))?.isWriter && validator.state.base.writable, 'validator admitted');
+      b.testValidators.push(validator);
+    }
     return b;
   }
   async function fund(b,w,units=1000000000000000000000n) {
@@ -58,9 +78,11 @@ export async function localNetwork({ directory = path.resolve('.test-tmp'), clea
     const config=new MsbConfig({storeName:'msb-client',storesDirectory:path.join(root,'bus-client'),bootstrap:b.config.bootstrap,
       channel:'local-foundation-msb',dhtBootstrap,enableInteractiveMode:false,enableWallet:true,enableValidatorObserver:false,enableRoleRequester:false}, createMsbConfig(MSB_ENV.DEVELOPMENT));
     const c=new MainSettlementBus(config,w);buses.push(c);await c.ready();
-    await c.network.tryConnect(b.wallet.publicKey.toString('hex'),'validator');
+    for (const validator of b.testValidators) await c.network.tryConnect(validator.wallet.publicKey.toString('hex'),'validator');
     await until(()=>c.state.getAdminEntry(),'MSB client sync');
-    await until(()=>c.network.validatorConnectionManager.connectionCount()>0,'MSB validator connection');
+    await until(()=>c.network.validatorConnectionManager.connectionCount()===3,'three MSB validator connections');
+    fanOutValidatorSends(c.network, { config: c.config, state: c.state, wallet: c.wallet,
+      journalPath: path.join(c.config.storesDirectory, c.config.storeName, 'fanout.jsonl') });
     return c;
   }
   async function peer(name,b,bootstrap=null, options={}) {
@@ -68,7 +90,7 @@ export async function localNetwork({ directory = path.resolve('.test-tmp'), clea
     const config=createConfig(ENV.DEVELOPMENT,{txContentHash:'utf8-strict',storeName:name,storesDirectory:root,bootstrap,channel:'local-foundation-subnet',dhtBootstrap,
       replicate:true,enableUpdater:true,enableBackgroundTasks:true,apiMsgExposed:true,apiTxExposed:true,enableTxlogs:false,...options});
     config.beaconOptions=beaconOptions;
-    const p=new Peer({config,msb:b,wallet:w,protocol:CoinProtocol,contract:CoinContract});peers.push(p);await p.ready();return p;
+    const p=new Peer({config,msb:b,wallet:w,protocol:CoinProtocol,contract:CoinContract});peers.push(p);await p.ready();p.validatorFanout=b.network.validatorFanout;return p;
   }
   return {root,net,dhtBootstrap,peers,buses,close,wallet,msb,client,fund,peer};
 }

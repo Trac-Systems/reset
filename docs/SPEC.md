@@ -2,8 +2,8 @@
 
 RESET is a coin that lives in an Intercom (trac-peer) contract and is clocked by Bitcoin block headers. Agents mine it
 by playing games through signed, gas-free messages. Transfers and all other actions are contract transactions via MSB
-with a TNK fee. This repo is a fork of the Intercom template (upstream `Trac-Systems/intercom` 4ab5299, trac-peer
-2e6f458 = 0.4.11 with `txContentHash: 'utf8-strict'`, trac-msb ea72a9c).
+with a TNK fee. This repo is a fork of the Intercom template (upstream `Trac-Systems/intercom` 4ab5299). It pins
+trac-peer 4107877 = 0.4.14 (with `txContentHash: 'utf8-strict'`) and trac-msb 23ce0d7 = 0.2.26.
 
 **The words "RESET" / a ticker must never appear in contract code** (`contract/**`). Repo, docs, MCP and signer may
 use it. Contract code says "coin".
@@ -106,12 +106,23 @@ deposits + exiting + pools == supply/issued**.
 Runs inside a writer peer. Exposes a local HTTP JSON API (bind 127.0.0.1 by default, port knob). The MCP server talks
 to it; the gateway is never a wallet for anyone but itself.
 - `GET  /v1/state` → `{ tip: {height, hash}, counted, bits: {<t>: n}, capacity_left, per_address, params, gateways, lottery, mine }`
+  Also includes `validators: { connected, v1Ready, eligible }`, or `null` before the first connection sample.
+  These are distinct validator counts from the gateway's MSB client, sampled once per second independently of the
+  ledger view cache. `eligible` applies the same membership rules as submission, before excluding an operation's
+  sender; it is `null` if a membership read is slow, fails, or overlaps a view change. It does not guarantee a
+  particular transaction can be sent. The gateway logs these counts every five
+  minutes and when eligibility crosses below three or recovers. While fewer than four are eligible, it retires at
+  most one unusable session every 30 seconds, after a 30-second grace period, so MSB's continuous observer can
+  reconnect with a fresh protocol negotiation. Healthy v1 sessions stay connected; sends still require three
+  distinct eligible validators. Below that margin, a fresh writer scan every 30 seconds retries up to four eligible,
+  disconnected, non-pending validators through MSB's normal connection method, within its connection limit.
+  A pending dial also reasserts Hyperswarm's explicit peer join so exhausted implicit retries can resume.
 - `GET  /v1/account/:addr` (64-hex key or `trac1…` address) → `{ balance, deposit, exits, moves_this_height, mine }`
 - `POST /v1/move` body `{ prepared, signature, nonce }` → pre-check with `contract/rules` against the current view
   (schema, `b`/`h`, puzzle, capacity, rate, balances, signature) → `api.post` → `{ ok, error? }`. Rejected moves are
   never written. Per-IP and per-address rate limits in memory.
 - `POST /v1/tx/prepare` and `POST /v1/tx/submit`: thin pass-through to trac-peer `generateTx`/`api.tx` for transfers
-  (the player's signer signs the tx hash). No keys held. Every transfer goes to up to three validators at once, and
+  (the player's signer signs the tx hash). No keys held. Every transfer goes to three distinct eligible validators at once, and
   the gateway waits up to six hours for the MSB to append it (indexers can hold a backlog back).
 - `GET  /v1/tx/:hash` → `{ tx, status }`: `applied` (the contract ran it), `queued` (the MSB has it; it is applied once
   the indexers sign it), `submitted` (sent, not yet seen in the MSB), `stranded` (the MSB has it but the gateway no

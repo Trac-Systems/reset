@@ -6,22 +6,47 @@ import { StateTransition } from '../../contract/state.js';
 import { ADDRESS, exactKeys, parseAmount, stableJSON, validatePrepared } from '../../contract/rules/index.js';
 import { HeaderSource } from './header-source.js';
 import { MineView } from './mine-view.js';
+import { SharedReads } from './shared-read.js';
 import { tracToHex } from './trac-address.js';
+import { ValidatorConnections } from '../../runtime/validator-connections.js';
 
 export class Gateway extends Feature {
   constructor(peer, options = {}) {
     super(peer, options);
     this.options = { host: '127.0.0.1', port: 49223, headerSource: 'off', pollMs: 1000, headerDelayMs: 60000,
-      ipLimit: 240, addressLimit: 60, rateWindowMs: 60000, maxQueue: 64, ...options };
-    this.queue = Promise.resolve(); this.queued = 0; this.limits = new Map(); this.server = null;
+      ipLimit: 240, addressLimit: 60, rateWindowMs: 60000, maxQueue: 64, moveBatch: 64, ...options };
+    this.pending = []; this.queued = 0; this.draining = null; this.limits = new Map(); this.server = null;
     this.source = this.options.headerSource === 'off' ? null : new HeaderSource(this.options.headerSource, options);
     this.closed = false; this.tickPromise = null; this.timer = null;
-    this.mineView = new MineView(peer);
+    this.mineView = new MineView(peer, { minAgeMs: this.options.mineViewMinAgeMs ?? 3000, ...this.options.mineView });
+    // Keys carry the ledger version, so a shared read is never stale; it only spares identical rebuilds.
+    this.reads = new SharedReads({ minAgeMs: Infinity });
+    this.transfers = new Map();
+    // trac-peer's pending command pool is in memory. Recover commands from the
+    // durable pre-send journal on the same writer before serving status/replay.
+    this.recovery = null;
   }
   get api() { return this.peer.protocol.instance.api; }
+  get fanout() { return this.options.msb?.network?.validatorFanout ?? this.peer.validatorFanout; }
+  restoreTransfers() {
+    return this.recovery ??= (async () => {
+      for (const record of this.fanout?.journal.values() ?? []) await this.trackTransfer(record);
+    })();
+  }
+  async trackTransfer(record) {
+    if (!record?.body || !record.operation || !record.attempts?.length || record.writer !== this.api.getPeerWriterKey()) return;
+    if (await this.peer.protocol.instance.get('tx/' + record.operationHash) !== null) return;
+    if (!this.peer.txPool.contains(record.operationHash)) {
+      if (!this.peer.txPool.isNotFull()) throw new Error('transaction_pool_full');
+      this.peer.txPool.add(record.operationHash, { dispatch: record.body.prepared_command, ipk: record.body.address, address: record.operation.address });
+    }
+  }
   async withView(fn) {
     const view = this.peer.base.view.checkout(this.peer.base.view.version);
-    try { return await fn(new StateTransition(async k => (await view.get(k))?.value ?? null, this.peer.config.beaconOptions)); }
+    // The checkout never changes, so each key is read once per checkout.
+    // Copies, so a move that changes a value in place before it is refused cannot leak into the next move's reads.
+    const reads = new Map(), read = async k => { if (!reads.has(k)) reads.set(k, view.get(k).then(row => row?.value ?? null)); return structuredClone(await reads.get(k)); };
+    try { return await fn(new StateTransition(read, this.peer.config.beaconOptions)); }
     finally { await view.close(); }
   }
   rate(key, limit) {
@@ -34,36 +59,65 @@ export class Gateway extends Feature {
     }
     return ++item.used <= limit;
   }
-  async precheck(body) {
-    const error = validatePrepared(body, this.peer.protocol.instance.msgMaxBytes());
-    if (error) return { error };
-    const { prepared, signature, nonce } = body;
-    const address = prepared.dispatch.address;
-    if (!this.peer.wallet.verify(signature, JSON.stringify(prepared) + nonce, address)) return { error: 'signature' };
-    if (!this.peer.base.writable) return { error: 'writer' };
-    return this.withView(async state => {
-      if (await state.get(`sh/${signature}`) !== null) return { replay: true };
-      if (await state.get('chat_status') !== 'on') return { error: 'chat_disabled' };
-      if (await state.get('admin') !== address) {
-        if (await state.get(`mtd/${address}`) === true) return { error: 'muted' };
-        if (await state.get('wlst') === true && await state.get(`wl/${address}`) !== true) return { error: 'whitelist' };
-      }
-      return { error: await state.move(prepared.dispatch.msg, address) };
-    });
-  }
-  async submit(body) {
-    if (this.closed || this.queued >= this.options.maxQueue) return { ok: false, error: 'busy' };
+  // Moves waiting at the same moment are checked as one batch: one view checkout, each move run in order on one
+  // transition (so a later move sees the load, rate and claims of the earlier ones, exactly as the contract will), the
+  // accepted ones appended, then one view update answers them all. One move per checkout and update passed only 3-4
+  // claims a minute on the busy live gateway and refused the rest as 'busy' while a claim window was open.
+  submit(body) {
+    if (this.closed || this.queued >= this.options.maxQueue) return Promise.resolve({ ok: false, error: 'busy' });
     this.queued++;
-    const run = this.queue.then(async () => {
-      const check = await this.precheck(body);
-      if (check.error) return { ok: false, error: check.error };
-      if (check.replay) return { ok: true };
-      await this.api.post(body.prepared, body.signature, body.nonce);
-      await this.peer.base.update();
-      return { ok: true };
-    }).catch(error => ({ ok: false, error: error.message }));
-    this.queue = run.then(() => { this.queued--; });
-    return run;
+    const result = new Promise(resolve => this.pending.push({ body, resolve }));
+    this.draining ??= this.drain().finally(() => { this.draining = null; });
+    return result;
+  }
+  async drain() {
+    while (this.pending.length) {
+      const batch = this.pending.splice(0, this.options.moveBatch);
+      const results = await this.runBatch(batch.map(m => m.body)).catch(error => batch.map(() => ({ ok: false, error: error.message })));
+      batch.forEach((m, i) => { this.queued--; m.resolve(results[i]); });
+    }
+  }
+  async runBatch(bodies) {
+    const checks = await this.checkBatch(bodies);
+    const results = checks.map(check => check.error ? { ok: false, error: check.error } : check.replay ? { ok: true } : null);
+    let appended = 0;
+    for (const [i, body] of bodies.entries()) {
+      if (results[i]) continue;
+      try { await this.api.post(body.prepared, body.signature, body.nonce); appended++; results[i] = { ok: true }; }
+      catch (error) { results[i] = { ok: false, error: error.message }; }
+    }
+    if (appended) await this.peer.base.update();
+    return results;
+  }
+  async precheck(body) { return (await this.checkBatch([body]))[0]; }
+  async checkBatch(bodies) {
+    const out = [], fresh = [];
+    for (const body of bodies) {
+      const error = validatePrepared(body, this.peer.protocol.instance.msgMaxBytes());
+      const address = error ? null : body.prepared.dispatch.address;
+      out.push(error ? { error } : !this.peer.wallet.verify(body.signature, JSON.stringify(body.prepared) + body.nonce, address) ? { error: 'signature' } :
+        !this.peer.base.writable ? { error: 'writer' } : null);
+      if (!out.at(-1)) fresh.push(out.length - 1);
+    }
+    if (!fresh.length) return out;
+    const signatures = new Set();
+    return this.withView(async state => {
+      for (const i of fresh) {
+        const { prepared, signature } = bodies[i], address = prepared.dispatch.address;
+        if (signatures.has(signature) || await state.get(`sh/${signature}`) !== null) { out[i] = { replay: true }; continue; }
+        if (await state.get('chat_status') !== 'on') { out[i] = { error: 'chat_disabled' }; continue; }
+        if (await state.get('admin') !== address) {
+          if (await state.get(`mtd/${address}`) === true) { out[i] = { error: 'muted' }; continue; }
+          if (await state.get('wlst') === true && await state.get(`wl/${address}`) !== true) { out[i] = { error: 'whitelist' }; continue; }
+        }
+        // A refused move leaves no trace for the next one; an accepted one stays, as when the contract applies the batch.
+        const before = new Map(state.writes);
+        const error = await state.move(prepared.dispatch.msg, address);
+        if (error) state.writes = before; else signatures.add(signature);
+        out[i] = { error };
+      }
+      return out;
+    });
   }
   async prepareTransfer(body) {
     if (!exactKeys(body, ['address', 'to', 'amount', 'nonce']) || !ADDRESS.test(body.address) || !ADDRESS.test(body.to) ||
@@ -84,13 +138,14 @@ export class Gateway extends Feature {
   //   queued    - the MSB has it; it is applied once the indexers sign it, however long that takes;
   //   submitted - sent to validators, not yet seen in the MSB;
   //   stranded  - the MSB has it but this gateway no longer tracks it (check again in a minute; an operator looks);
-  //   unknown   - never seen here, or dropped before the MSB took it: sending a new transfer is safe.
+  //   unknown   - no evidence here; reconcile before signing a replacement.
   async txStatus(hash) {
+    await this.restoreTransfers();
     const pending = this.peer.txPool?.contains(hash) === true;
     const inMsb = this.options.msb ? (await this.options.msb.state.get(hash)) !== null : false;
     if (await this.peer.protocol.instance.get('tx/' + hash) !== null) return 'applied';
     if (inMsb) return pending ? 'queued' : 'stranded';
-    return pending ? 'submitted' : 'unknown';
+    return pending || this.fanout?.journal.get(hash)?.attempts?.length ? 'submitted' : 'unknown';
   }
   async submitTransfer(body) {
     if (!exactKeys(body, ['tx', 'prepared_command', 'address', 'signature', 'nonce']) ||
@@ -98,8 +153,47 @@ export class Gateway extends Feature {
         !exactKeys(body.prepared_command.value, ['to', 'amount']) ||
         typeof body.prepared_command.value.to !== 'string' || !ADDRESS.test(body.prepared_command.value.to) ||
         parseAmount(body.prepared_command.value.amount, true) === null) throw new Error('transfer');
-    const result = await this.api.tx(body.tx, body.prepared_command, body.address, body.signature, body.nonce);
-    return { ok: result !== false, result };
+    if (!ADDRESS.test(body.tx ?? '') || !ADDRESS.test(body.address ?? '') || !ADDRESS.test(body.nonce ?? '') ||
+        typeof body.signature !== 'string' || !/^[0-9a-f]{128}$/.test(body.signature)) throw new Error('transfer');
+    if (!this.peer.wallet.verify(body.signature, Buffer.from(body.tx, 'hex'), body.address)) throw new Error('Invalid signature.');
+    // Serialize exact same-writer replays, including retries after a root change.
+    const wire = JSON.stringify({ tx: body.tx, prepared_command: body.prepared_command, address: body.address, signature: body.signature, nonce: body.nonce });
+    const previous = this.transfers.get(body.tx) ?? Promise.resolve();
+    const task = previous.catch(() => {}).then(() => this.dispatchTransfer(JSON.parse(wire)));
+    this.transfers.set(body.tx, task);
+    task.finally(() => { if (this.transfers.get(body.tx) === task) this.transfers.delete(body.tx); }).catch(() => {});
+    return task;
+  }
+  async dispatchTransfer(body) {
+    const fanout = this.fanout;
+    if (!fanout) throw new Error('fanout_unavailable');
+    if (!this.api.txExposed() || !this.peer.base.writable) throw new Error('Peer is not writable.');
+    await this.restoreTransfers();
+    const writer = this.api.getPeerWriterKey(), old = fanout.journal.get(body.tx);
+    if (old && (old.writer !== writer || JSON.stringify(old.body) !== JSON.stringify(body))) throw new Error('transfer_replay_conflict');
+    if (!this.peer.txPool.contains(body.tx) && !this.peer.txPool.isNotFull()) throw new Error('transaction_pool_full');
+    if (!old) {
+      // Bind only a validated command. An altered command with a copied valid
+      // signature must not poison the journal for the legitimate submission.
+      const contentHash = await createHash(JSON.stringify(body.prepared_command));
+      if (await this.api.generateTx(body.address, contentHash, body.nonce) !== body.tx) throw new Error('Invalid TX.');
+      fanout.journal.put({ operationHash: body.tx, writer, body, attempts: [], state: 'prepared' });
+    }
+    let result;
+    try {
+      if (old?.operation) {
+        // Keep the exact original txv, writer, command and signature. Never
+        // regenerate an operation using the current root during a retry.
+        result = old.operation;
+        await fanout.send(result);
+        await this.trackTransfer(fanout.journal.get(body.tx));
+      } else result = await this.api.tx(body.tx, body.prepared_command, body.address, body.signature, body.nonce);
+    } catch (error) {
+      return { ok: false, result: false, error: error.message, receipts: fanout.receipt(body.tx) };
+    }
+    const receipts = fanout.receipt(body.tx);
+    const ok = receipts?.attempts.some(a => ['acknowledged', 'duplicate'].includes(a.outcome)) === true;
+    return { ok, result, ...(!ok ? { error: 'validator_delivery_unknown' } : {}), receipts };
   }
   body(req) {
     return new Promise((resolve, reject) => {
@@ -123,10 +217,14 @@ export class Gateway extends Feature {
     try {
       if (!this.rate(`ip/${this.clientIp(req)}`, this.options.ipLimit)) return send(429, { ok: false, error: 'ip_rate' });
       const path = (req.url || '').split('?')[0];
+      // Identical reads of one ledger version share one build (agents poll /v1/state many times a second).
+      const version = this.peer?.base?.view?.version;
+      const shared = (name, build) => version === undefined || !this.reads ? build() : this.reads.get(`${version}/${name}`, build);
       if (req.method === 'GET' && path === '/v1/state') {
-        const state = await this.api.coinState();
+        const state = await shared('state', () => this.api.coinState());
         // Bitcoin's own height as last seen by this gateway's header source (null when the watcher is off).
-        return send(200, { ...state, source_height: this.source?.lastHeight ?? null, header_error: this.lastError ?? null });
+        return send(200, { ...state, source_height: this.source?.lastHeight ?? null, header_error: this.lastError ?? null,
+          validators: this.validatorConnections?.snapshot() ?? null });
       }
       if (req.method === 'GET' && path === '/v1/mine/view') {
         const cursors = new URLSearchParams((req.url || '').split('?').slice(1).join('?')).getAll('after');
@@ -140,13 +238,14 @@ export class Gateway extends Feature {
         // The 64-hex key or its trac address (trac1…): both name the same account.
         const id = path.slice('/v1/account/'.length), key = /^[0-9a-f]{64}$/.test(id) ? id : tracToHex(id);
         if (!key) return send(400, { ok: false, error: 'address' });
-        return send(200, await this.api.coinAccount(key));
+        return send(200, await shared(`account/${key}`, () => this.api.coinAccount(key)));
       }
       if (req.method === 'GET' && /^\/v1\/tx\/[0-9a-f]{64}$/.test(path)) {
         const tx = path.slice('/v1/tx/'.length);
-        return send(200, { tx, status: await this.txStatus(tx) });
+        return send(200, { tx, status: await this.txStatus(tx), receipts: this.fanout?.receipt(tx) ?? null });
       }
-      if (path === '/v1/chat' || path.startsWith('/v1/chat/')) return this.handleChat(req, path, send);
+      // Awaited so a chat failure (bad JSON, bad signature) lands in the catch below instead of aborting the process.
+      if (path === '/v1/chat' || path.startsWith('/v1/chat/')) return await this.handleChat(req, path, send);
       if (req.method !== 'POST' || !['/v1/move', '/v1/tx/prepare', '/v1/tx/submit'].includes(path)) return send(404, { ok: false, error: 'not_found' });
       const body = await this.body(req);
       const address = body?.prepared?.dispatch?.address ?? body?.address;
@@ -181,12 +280,17 @@ export class Gateway extends Feature {
   async start() {
     if (this.server) return;
     if (!this.api.msgExposed() || !this.api.txExposed()) throw new Error('Gateway requires exposed message and transaction APIs');
+    await this.restoreTransfers();
     this.closed = false;
     this.server = http.createServer((req, res) => { void this.handle(req, res); });
     this.server.requestTimeout = 10000; this.server.headersTimeout = 10000;
     this.server.setTimeout(10000, socket => socket.destroy());
     await new Promise((resolve, reject) => { this.server.once('error', reject); this.server.listen(this.options.port, this.options.host, resolve); });
     this.url = `http://${this.options.host}:${this.server.address().port}`;
+    if (this.options.msb?.network && this.fanout) {
+      this.validatorConnections = new ValidatorConnections(this.options.msb, this.fanout);
+      this.validatorConnections.start();
+    }
     if (this.options.autoBeat !== false) this.schedule();
   }
   // Behind a local reverse proxy (trustProxy), the proxy appends the real client to X-Forwarded-For.
@@ -232,9 +336,12 @@ export class Gateway extends Feature {
     }
   }
   async stop() {
-    this.closed = true; clearTimeout(this.timer);
+    this.closed = true; clearTimeout(this.timer); this.mineView.stop();
+    this.validatorConnections?.stop();
     if (this.server) { this.server.closeIdleConnections?.(); await new Promise(resolve => this.server.close(resolve)); this.server = null; }
-    await this.tickPromise; await this.queue;
+    await this.tickPromise; await this.draining;
+    await Promise.allSettled(this.transfers.values());
+    await this.fanout?.drain();
   }
 }
 export default Gateway;

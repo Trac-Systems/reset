@@ -33,16 +33,18 @@ test('startup awaits sidechannel and owns the service lifetime', () => {
 
 test('intercom depends on pinned trac-peer and patched released trac-msb', () => {
   assert.equal(packageJson.dependencies['hyperschema'], '1.17.1');
-  assert.equal(packageJson.dependencies['trac-peer'], 'github:Trac-Systems/trac-peer#2e6f458cb1baa075bc52230c6eb9a3a349d91421');
-  assert.equal(packageJson.dependencies['trac-msb'], 'github:Trac-Systems/main_settlement_bus#ea72a9c82a85059c014387cb21f759d2419bed3c');
+  assert.equal(packageJson.dependencies['trac-peer'], 'github:Trac-Systems/trac-peer#4107877948179efd3d18f00e7a300ccd73cfdd07');
+  assert.equal(packageJson.dependencies['trac-msb'], 'github:Trac-Systems/main_settlement_bus#23ce0d7fa0e428856bda2c307bfec5cedf3c16f8');
+  assert.equal(packageJson.overrides['trac-msb'], '$trac-msb');
+  assert.equal(packageLock.packages['node_modules/trac-msb'].version, '0.2.26');
   assert.equal(packageLock.packages['node_modules/hyperschema'].version, '1.17.1');
   assert.equal(
     packageLock.packages['node_modules/trac-peer'].resolved,
-    'git+ssh://git@github.com/Trac-Systems/trac-peer.git#2e6f458cb1baa075bc52230c6eb9a3a349d91421'
+    'git+ssh://git@github.com/Trac-Systems/trac-peer.git#4107877948179efd3d18f00e7a300ccd73cfdd07'
   );
   assert.equal(
     packageLock.packages['node_modules/trac-msb'].resolved,
-    'git+ssh://git@github.com/Trac-Systems/main_settlement_bus.git#ea72a9c82a85059c014387cb21f759d2419bed3c'
+    'git+ssh://git@github.com/Trac-Systems/main_settlement_bus.git#23ce0d7fa0e428856bda2c307bfec5cedf3c16f8'
   );
 });
 
@@ -52,10 +54,10 @@ test('the tree resolves one hyperdht, at or past the null node-id guard', () => 
   // the node was ephemeral reached `onunannounce` with a null `dht.id`, which
   // sodium dereferences in C — a long-running peer aborted every few days.
   //
-  // Both Trac pins carry this transitively, and they have to agree: trac-peer
-  // depends on trac-msb at its own sha, so bumping one pin and not the other
-  // installs a SECOND, nested trac-msb with the old hyperdht underneath it. The
-  // lockfile reads as fixed while the peer keeps crashing on the nested copy.
+  // trac-peer pins its own MSB sha. Root overrides must keep both packages on
+  // one MSB and one HyperDHT, without editing either upstream package.
+  assert.equal(packageJson.dependencies.hyperdht, '6.29.6');
+  assert.equal(packageJson.overrides.hyperdht, '$hyperdht');
   assert.equal(packageLock.packages['node_modules/hyperdht'].version, '6.29.6');
   const nested = Object.keys(packageLock.packages).filter(
     (key) => key !== 'node_modules/hyperdht' && key.endsWith('/hyperdht')

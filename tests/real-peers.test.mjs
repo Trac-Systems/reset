@@ -118,6 +118,30 @@ test('local DHT peers and real MSB: non-writer mining, censorship, replay, limit
     }
     assert.ok(accepted>0);assert.ok(rejected>0);console.log('parity samples', {accepted,rejected});
   });
+  await t.test('a batch of moves is checked as the contract applies them in order',async()=>{
+    const contract=new CoinContract({},g1.config);
+    let seed=0x7e11;let accepted=0;let rejected=0;const reasons={};
+    const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed;};
+    for(let round=0;round<10;round++){
+      // A fresh block each round, so its lanes and per-address rate start empty and the batch runs into them.
+      await headers(1);const snapshot=await entries(g1);const state=await one.api.coinState();
+      const bodies=[];
+      for(let i=0;i<20;i++){
+        const r=random()>>>16;const type=['lock','lock','unlock','withdraw','header'][r%5];const w=[player,other][(r>>4)%2];
+        const payload=type==='header'?{hx:[hx[posted-1]]}:type==='lock'||type==='unlock'?{amount:String(1+(r>>5)%50)}:{};
+        bodies.push(await signed(one,w,type,payload,solve(type,payload,state.tip,w.publicKey,state.bits[type])));
+      }
+      const pre=await one.checkBatch(bodies);const copy=structuredClone(snapshot);
+      const storage={get:async k=>copy.has(k)?{value:copy.get(k)}:null,put:async(k,v)=>copy.set(k,v),del:async k=>copy.delete(k)};
+      for(const [i,body] of bodies.entries()){
+        const result=await contract.execute({type:'msg',value:body.prepared},storage);
+        assert.equal(pre[i].error??null,result?.message??null,`round ${round} move ${i}`);
+        if(result){rejected++;reasons[result.message]=(reasons[result.message]??0)+1;}else accepted++;
+      }
+      invariant(copy);
+    }
+    assert.ok(accepted>=20);assert.ok(rejected>0);console.log('batch parity samples', {accepted,rejected,reasons});
+  });
   await t.test('real MSB transfer: player signs locally and pays fee; recipient gets coin',async()=>{
     const before=bufferToBigInt((await client.state.getNodeEntry(player.address)).balance);
     const prepared=(await request(one,'/v1/tx/prepare',{address:player.publicKey,to:other.publicKey,amount:'1000',nonce:one.api.generateNonce()})).body;

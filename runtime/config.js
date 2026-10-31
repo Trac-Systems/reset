@@ -5,7 +5,7 @@ import { LAUNCH } from '../contract/launch.js';
 const hex = /^[0-9a-f]{64}$/;
 const fields = new Set(['environment', 'msbBootstrap', 'msbChannel', 'msbDhtBootstrap',
   'peerDhtBootstrap', 'subnetBootstrap', 'subnetChannel', 'relayKeys', 'gatewayPort',
-  'headerSource', 'storeDirectory', 'beaconOptions', 'validatorKey', 'rehearsal', 'trustProxy', 'headerDelayMs', 'chat']);
+  'headerSource', 'storeDirectory', 'beaconOptions', 'validatorKey', 'validatorKeys', 'rehearsal', 'trustProxy', 'headerDelayMs', 'chat']);
 
 export function validateConfig(role, config, { devnet = false } = {}) {
   if (!['indexer', 'gateway', 'relay'].includes(role)) throw new Error('role must be indexer, gateway or relay');
@@ -41,6 +41,8 @@ export function validateConfig(role, config, { devnet = false } = {}) {
   if (config.headerSource !== undefined && config.headerSource !== 'off' && !/^https?:\/\//.test(config.headerSource)) throw new Error('Invalid header source');
   if (!path.isAbsolute(config.storeDirectory ?? '') || path.resolve(config.storeDirectory) !== config.storeDirectory) throw new Error('Explicit absolute storeDirectory required');
   if (devnet) {
+    if (config.validatorKeys !== undefined && (!Array.isArray(config.validatorKeys) || config.validatorKeys.length !== 3 ||
+        new Set(config.validatorKeys).size !== 3 || config.validatorKeys.some(key => !hex.test(key)))) throw new Error('Three distinct devnet validator keys required');
     if (config.environment !== 'development' || !hex.test(config.validatorKey ?? '') ||
         [...config.msbDhtBootstrap, ...config.peerDhtBootstrap].some(x => !/^127\.0\.0\.1:\d+$/.test(x)) ||
         !config.beaconOptions?.checkpoint || config.beaconOptions.checkpoint.height !== 0 ||
@@ -50,7 +52,7 @@ export function validateConfig(role, config, { devnet = false } = {}) {
     }
     if (config.headerSource && config.headerSource !== 'off') throw new Error('Devnet header source must be off');
   } else {
-    if (config.beaconOptions !== undefined || config.validatorKey !== undefined) throw new Error('Test beacon/validator options require --devnet-control 1');
+    if (config.beaconOptions !== undefined || config.validatorKey !== undefined || config.validatorKeys !== undefined) throw new Error('Test beacon/validator options require --devnet-control 1');
     if (config.rehearsal !== undefined) validateRehearsal(role, config);
     else if (!new RegExp(`^/srv/reset/${role}(?:-[a-z0-9-]+)?$`).test(config.storeDirectory)) throw new Error('Store must be a role directory under /srv/reset');
   }

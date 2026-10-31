@@ -457,7 +457,8 @@ await ensureKeypairFile(peerConfig.keyPairPath, walletOptions);
 console.log('=============== STARTING MSB ===============');
 const msb = new MainSettlementBus(msbConfig, msbWallet);
 await msb.ready();
-fanOutValidatorSends(msb.network);
+const fanout = fanOutValidatorSends(msb.network, { config: msb.config, state: msb.state, wallet: msb.wallet,
+  journalPath: path.join(msb.config.storesDirectory, msb.config.storeName, 'fanout.jsonl') });
 
 console.log('=============== STARTING PEER ===============');
 const peer = new Peer({
@@ -468,6 +469,7 @@ const peer = new Peer({
   contract: CoinContract,
 });
 await peer.ready();
+peer.validatorFanout = fanout;
 
 const blindRelay = blindRelayConfig.serve || blindRelayConfig.relays.length
   ? new BlindRelay(peer, blindRelayConfig)

@@ -33,7 +33,8 @@ export async function startPearDevnet({ intervalMs = 10000, cleanup = false,
     const common = { environment: 'development', msbBootstrap: validator.config.bootstrap.toString('hex'),
       msbChannel: 'local-foundation-msb', msbDhtBootstrap: local.dhtBootstrap, peerDhtBootstrap: local.dhtBootstrap,
       subnetChannel: 'local-foundation-subnet', subnetBootstrap: null, beaconOptions,
-      validatorKey: validator.wallet.publicKey.toString('hex') };
+      validatorKey: validator.wallet.publicKey.toString('hex'),
+      validatorKeys: validator.testValidators.map(v => v.wallet.publicKey.toString('hex')) };
     const launch = async (name, role, options = {}, runtime = {}) => {
       const storeDirectory = join(local.root, name), filename = join(local.root, `${name}.json`);
       await writeFile(filename, JSON.stringify({ ...common, storeDirectory, ...options }), { mode: 0o600 });

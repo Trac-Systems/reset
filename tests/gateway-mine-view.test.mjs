@@ -48,7 +48,10 @@ async function fixture(t, data = new Map(), options = {}) {
   const peer = { base: { view: bee }, config: { beaconOptions }, protocol: { instance: { api: {} } } };
   Object.assign(peer.protocol.instance.api, { msgExposed: () => true, txExposed: () => true,
     coinState: () => CoinProtocol.prototype.withView.call(peer, s => s.state()) });
-  const gateway = new Gateway(peer, { autoBeat: false, port: 0, ...options });
+  const gateway = new Gateway(peer, { autoBeat: false, port: 0, mineViewMinAgeMs: 20, ...options });
+  t.after(() => gateway.mineView.stop());
+  // Builds a picture of the ledger as it is now and puts it into service at once.
+  const fresh = async () => { await gateway.mineView.build(); gateway.mineView.publish(Date.now(), true); };
   const request = async (url = '/v1/mine/view', headers = {}, ip = '127.0.0.1') => {
     const response = {};
     await gateway.handle({ method: 'GET', url, headers, socket: { remoteAddress: ip } }, {
@@ -58,7 +61,7 @@ async function fixture(t, data = new Map(), options = {}) {
     if (response.body) response.json = JSON.parse(response.body);
     return response;
   };
-  return { gateway, bee, sync, stats, request };
+  return { gateway, bee, sync, stats, request, fresh };
 }
 
 function agrees(page, state, armed) {
@@ -96,7 +99,7 @@ test('Mine HTTP view follows locks, claims, penalties, exits and a counted vein'
   await ledger.advance(1);
   for (const [n, q] of [[10, 1000], [11, 2000], [12, 0]]) assert.equal(await ledger.move('claim', { r: 0, q }, addr(n)), null);
   assert.equal(await ledger.move('unlock', { amount: '5000000000' }, addr(12)), null);
-  await f.sync(ledger.data);
+  await f.sync(ledger.data); await f.fresh();
   const claimed = (await f.request()).json;
   assert.equal(claimed.round.window_open, true); assert.deepEqual(claimed.miners.map(row => row[5]), [1, 1, 1]);
   await ledger.advance(7);
@@ -104,7 +107,7 @@ test('Mine HTTP view follows locks, claims, penalties, exits and a counted vein'
   assert.equal(await ledger.move('unlock', { amount: '5000000000' }, addr(12)), null);
   await ledger.advance(13);
   assert.equal(await ledger.move('claim', { r: 2, q: 1000 }, addr(10)), null);
-  await ledger.advance(17); await f.sync(ledger.data);
+  await ledger.advance(17); await f.sync(ledger.data); await f.fresh();
   const response = await fetch(`${f.gateway.url}/v1/mine/view`), page = await response.json();
   agrees(page, (await f.request('/v1/state')).json, true);
   assert.equal(page.total, 3); assert.equal(page.next, null); assert.equal(page.last.r, 1);
@@ -124,7 +127,7 @@ test('Mine HTTP view follows locks, claims, penalties, exits and a counted vein'
   assert.equal(unchanged.status, 304); assert.equal(await unchanged.text(), '');
   await ledger.advance(160);
   assert.equal(await ledger.move('withdraw', {}, addr(12)), null);
-  await f.sync(ledger.data);
+  await f.sync(ledger.data); await f.fresh();
   assert.deepEqual((await f.request()).json.miners.map(row => row[0]), [addr(10), addr(11)]);
   ledger.check(); t.diagnostic(`Mine snapshot: ${JSON.stringify(page)}`);
 });
@@ -165,7 +168,7 @@ test('Mine pages sort and deduplicate 805 full rows, include exit/claim-only row
   assert.deepEqual(rows[806], [addr(807), 0, 0, 0, 0, 1, 0, 0, 0]);
   assert.equal(new Set(tags).size, 3);
   assert.deepEqual(f.stats.scans.slice(0, 3), [{ gt: 'dep/', lt: 'dep0' }, { gt: 'exit/', lt: 'exit0' }, { gt: 'mine/seen/0/', lt: 'mine/seen/00' }]);
-  assert.equal(f.stats.checkouts.length, 3); assert.equal(f.stats.closed, 3);
+  assert.equal(f.stats.checkouts.length, 1, 'all pages come from one picture'); assert.equal(f.stats.closed, 1);
   assert.equal(f.stats.gets.filter(key => key.startsWith('mine/result/')).length, 807);
   const beyond = (await f.request(`/v1/mine/view?after=${'f'.repeat(64)}`)).json;
   assert.deepEqual(beyond.miners, []); assert.equal(beyond.next, null); assert.equal(beyond.total, 807);
@@ -197,7 +200,9 @@ test('Mine validates exclusive cursors and shares the state IP limit, including 
   assert.equal((await f.request('/v1/mine/view', { 'x-forwarded-for': '192.0.2.2', 'if-none-match': first.headers.etag })).status, 304);
 });
 
-test('Mine caches by version and cursor, honours ETag lists and evicts the least recently used page', async t => {
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('Mine caches pages per picture and cursor, honours ETag lists and evicts the least recently used page', async t => {
   const data = populated(1), f = await fixture(t, data);
   const [first, concurrent] = await Promise.all([f.request(), f.request()]);
   assert.equal(first.body, concurrent.body); assert.equal(f.stats.checkouts.length, 1);
@@ -206,19 +211,17 @@ test('Mine caches by version and cursor, honours ETag lists and evicts the least
     assert.equal(response.status, 304); assert.equal(response.body, ''); assert.equal(response.headers.etag, first.headers.etag);
   }
   assert.equal((await f.request('/v1/mine/view', { 'if-none-match': '"stale"' })).status, 200);
-  assert.equal(f.stats.checkouts.length, 1);
   for (let n = 1; n <= 31; n++) await f.request(`/v1/mine/view?after=${addr(n)}`);
   await f.request(); await f.request(`/v1/mine/view?after=${addr(32)}`);
-  assert.equal(f.gateway.mineView.cache.size, 32);
-  const before = f.stats.checkouts.length;
-  await f.request(); assert.equal(f.stats.checkouts.length, before, 'recently used first page retained');
-  await f.request(`/v1/mine/view?after=${addr(1)}`); assert.equal(f.stats.checkouts.length, before + 1, 'oldest page evicted');
-  data.set(`dep/${addr(1)}`, '42'); await f.sync(data);
+  const pages = f.gateway.mineView.current.pages;
+  assert.equal(pages.size, 32); assert.ok(pages.has('')); assert.ok(!pages.has(addr(1)), 'oldest page evicted');
+  assert.equal(f.stats.checkouts.length, 1, 'an unchanged ledger is never read again');
+  data.set(`dep/${addr(1)}`, '42'); await f.sync(data); await f.fresh();
   const changed = await f.request('/v1/mine/view', { 'if-none-match': first.headers.etag });
   assert.equal(changed.status, 200); assert.notEqual(changed.headers.etag, first.headers.etag); assert.equal(changed.json.miners[0][1], 42);
 });
 
-test('Mine uses one fixed checkout while the view advances, closes failures and never accesses the move queue', async t => {
+test('Mine reads one fixed checkout while the view advances, keeps the last picture on failure and never accesses the move queue', async t => {
   const data = new Map([[`dep/${addr(1)}`, '10']]), f = await fixture(t, data);
   for (const key of ['queue', 'queued']) Object.defineProperty(f.gateway, key, { get() { throw new Error('queue_access'); }, set() { throw new Error('queue_access'); } });
   const version = f.bee.version;
@@ -226,13 +229,17 @@ test('Mine uses one fixed checkout while the view advances, closes failures and 
   const old = await f.request();
   assert.equal(old.status, 200); assert.deepEqual(f.stats.checkouts, [version]); assert.equal(f.stats.closed, 1);
   assert.equal(old.json.total, 1); assert.equal(old.json.miners[0][1], 10); assert.equal(old.json.mine.stock, 0);
+  await f.fresh();
   const fresh = await f.request();
   assert.equal(fresh.status, 200); assert.equal(fresh.json.total, 2); assert.equal(fresh.json.mine.stock, 40);
   f.stats.failScan = true;
-  const failed = await f.request(`/v1/mine/view?after=${addr(1)}`);
-  assert.equal(failed.status, 400); assert.equal(f.stats.closed, 3);
-  f.stats.failScan = false;
-  assert.equal((await f.request(`/v1/mine/view?after=${addr(1)}`)).status, 200);
+  data.set(`dep/${addr(3)}`, '5'); await f.sync(data);
+  await assert.rejects(f.gateway.mineView.build(), /scan_failed/);
+  assert.equal(f.stats.closed, 3);
+  const kept = await f.request();
+  assert.equal(kept.status, 200); assert.equal(kept.body, fresh.body, 'a failed build keeps the last picture in service');
+  f.stats.failScan = false; await f.fresh();
+  assert.equal((await f.request()).json.total, 3);
   assert.equal(f.stats.checkouts.length, 4); assert.equal(f.stats.closed, 4);
 });
 
@@ -240,5 +247,86 @@ test('Mine refuses amounts that cannot be represented as exact JSON integers', a
   const f = await fixture(t, new Map([[`dep/${addr(1)}`, '9007199254740993']]));
   const response = await f.request();
   assert.equal(response.status, 400); assert.equal(response.json.error, 'mine_amount');
-  assert.equal(f.stats.closed, 1); assert.equal(f.gateway.mineView.cache.size, 0);
+  assert.equal(f.stats.closed, 1); assert.equal(f.gateway.mineView.current, null);
+});
+
+test('Mine answers at once from the last picture while a slow build runs, then serves the new picture', async t => {
+  const data = new Map([[`dep/${addr(1)}`, '10']]), f = await fixture(t, data, { mineView: { quietMs: 0 } });
+  const first = await f.request();
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  data.set(`dep/${addr(1)}`, '11'); await f.sync(data);
+  f.stats.beforeRead = async () => { await gate; };
+  const building = f.gateway.mineView.build();
+  for (let n = 0; n < 3; n++) {
+    const started = Date.now(), again = await f.request();
+    assert.equal(again.body, first.body); assert.ok(Date.now() - started < 50, 'never waits for the build');
+  }
+  release(); await building;
+  const fresh = await f.request();
+  assert.equal(fresh.json.miners[0][1], 11); assert.notEqual(fresh.headers.etag, first.headers.etag);
+});
+
+test('Mine refreshes in the background at most once per minimum age while viewers keep asking', async t => {
+  const data = new Map([[`dep/${addr(1)}`, '10']]), f = await fixture(t, data, { mineViewMinAgeMs: 100, mineView: { quietMs: 0 } });
+  assert.equal((await f.request()).json.miners[0][1], 10);
+  for (const value of ['11', '12', '13', '14', '15']) {
+    data.set(`dep/${addr(1)}`, value); await f.sync(data);
+    await f.request(); await wait(20);
+  }
+  assert.ok(f.stats.checkouts.length <= 3, `${f.stats.checkouts.length} builds in ~100 ms`);
+  await wait(250);
+  assert.equal((await f.request()).json.miners[0][1], 15, 'a new picture arrives without anyone waiting for it');
+  const builds = f.stats.checkouts.length;
+  await wait(250);
+  assert.equal(f.stats.checkouts.length, builds, 'an unchanged ledger is not rebuilt');
+});
+
+test('Mine stops refreshing when nobody asks, and a first page after the idle spell waits for a fresh picture', async t => {
+  const data = new Map([[`dep/${addr(1)}`, '10']]), f = await fixture(t, data, { mineView: { quietMs: 0, warmMs: 100 } });
+  await f.request();
+  await wait(200);
+  const builds = f.stats.checkouts.length;
+  data.set(`dep/${addr(1)}`, '11'); await f.sync(data);
+  await wait(100);
+  assert.equal(f.stats.checkouts.length, builds, 'idle: no background builds');
+  assert.equal((await f.request()).json.miners[0][1], 11);
+});
+
+test('Mine shares a first build that is still running', async t => {
+  const data = new Map([[`dep/${addr(1)}`, '10']]), f = await fixture(t, data);
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  f.stats.beforeRead = async () => { await gate; };
+  const slow = f.request();
+  await wait(20);
+  data.set(`dep/${addr(1)}`, '11'); await f.sync(data);
+  const waiting = f.request();
+  release(); f.stats.beforeRead = null;
+  const [a, b] = await Promise.all([slow, waiting]);
+  assert.equal(a.body, b.body); assert.equal(f.stats.checkouts.length, 1);
+});
+
+test('Mine cuts every page of a cycle from one picture and swaps pictures only between cycles', async t => {
+  const data = populated(450), f = await fixture(t, data, { mineView: { quietMs: 1000, holdMs: 2000 } });
+  const header = page => { const { miners, next, ...rest } = page; return JSON.stringify(rest); };
+  const first = (await f.request()).json;
+  assert.notEqual(first.next, null);
+  data.set('pool/game', '40'); data.set(`dep/${addr(999)}`, '5'); await f.sync(data);
+  await f.gateway.mineView.build();
+  assert.ok(f.gateway.mineView.ready, 'new picture built');
+  const other = (await f.request()).json;
+  assert.equal(header(other), header(first), 'a first page right after another one keeps the same picture');
+  const second = (await f.request(`/v1/mine/view?after=${first.next}`)).json;
+  assert.equal(header(second), header(first)); assert.equal(second.total, 450); assert.equal(second.next, null);
+  assert.equal(first.miners.length + second.miners.length, 450);
+  await wait(1050);
+  const fresh = (await f.request()).json;
+  assert.equal(fresh.total, 451); assert.equal(fresh.mine.stock, 40);
+  const tail = (await f.request(`/v1/mine/view?after=${fresh.next}`)).json;
+  assert.equal(header(tail), header(fresh)); assert.equal(fresh.miners.length + tail.miners.length, 451);
+  // Viewers that never pause still get the new picture after holdMs.
+  data.set('pool/game', '41'); await f.sync(data); await f.gateway.mineView.build();
+  const started = Date.now();
+  let stock = 40;
+  while (stock !== 41 && Date.now() - started < 4000) { stock = (await f.request()).json.mine.stock; await wait(50); }
+  assert.equal(stock, 41); assert.ok(Date.now() - started >= 1500);
 });

@@ -15,6 +15,7 @@ test('Pear runner runtime loads the contract and serves gateway/header-source HT
   try {
     const {url}=await Promise.race([ready,exit]);
     const state=await fetch(`${url}/v1/state`).then(r=>r.json());assert.equal(state.tip.height,0);
+    assert.deepEqual(state.validators,{connected:4,v1Ready:4,eligible:4});
     const invalid=await fetch(`${url}/v1/move`,{method:'POST',body:'{}'});assert.equal(invalid.status,400);assert.equal((await invalid.json()).error,'address');
     await exit;
   } finally {if(!worker.destroyed)worker.destroy();}

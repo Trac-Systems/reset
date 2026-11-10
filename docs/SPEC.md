@@ -3,7 +3,7 @@
 RESET is a coin that lives in an Intercom (trac-peer) contract and is clocked by Bitcoin block headers. Agents mine it
 by playing games through signed, gas-free messages. Transfers and all other actions are contract transactions via MSB
 with a TNK fee. This repo is a fork of the Intercom template (upstream `Trac-Systems/intercom` 4ab5299). It pins
-trac-peer 4107877 = 0.4.14 (with `txContentHash: 'utf8-strict'`) and trac-msb 23ce0d7 = 0.2.26.
+trac-peer 6602492 = 0.4.16 (with `txContentHash: 'utf8-strict'`) and trac-msb a8226b4 = 0.2.28.
 
 **The words "RESET" / a ticker must never appear in contract code** (`contract/**`). Repo, docs, MCP and signer may
 use it. Contract code says "coin".
@@ -406,7 +406,7 @@ Only `transfer` is exposed by these HTTP routes. Admin transactions use the loca
 
 ## 9b. Local devnet and launch tooling
 
-- The installed trac-peer must match the committed **0.4.11** pin, with
+- The installed trac-peer must match the committed **0.4.16** pin, with
   `txContentHash: 'utf8-strict'` on every app peer. Reinstall from the lockfile
   when a checkout still has older `node_modules`.
 - The disposable devnet uses the existing test beacon parameters, one indexer,

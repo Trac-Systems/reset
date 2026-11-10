@@ -33,18 +33,18 @@ test('startup awaits sidechannel and owns the service lifetime', () => {
 
 test('intercom depends on pinned trac-peer and patched released trac-msb', () => {
   assert.equal(packageJson.dependencies['hyperschema'], '1.17.1');
-  assert.equal(packageJson.dependencies['trac-peer'], 'github:Trac-Systems/trac-peer#4107877948179efd3d18f00e7a300ccd73cfdd07');
-  assert.equal(packageJson.dependencies['trac-msb'], 'github:Trac-Systems/main_settlement_bus#23ce0d7fa0e428856bda2c307bfec5cedf3c16f8');
+  assert.equal(packageJson.dependencies['trac-peer'], 'github:Trac-Systems/trac-peer#6602492ba0d9ed75dc87da5126042148e21ce8aa');
+  assert.equal(packageJson.dependencies['trac-msb'], 'github:Trac-Systems/main_settlement_bus#a8226b4ddfd5fab4643aadd02dee9f09b5355509');
   assert.equal(packageJson.overrides['trac-msb'], '$trac-msb');
-  assert.equal(packageLock.packages['node_modules/trac-msb'].version, '0.2.26');
+  assert.equal(packageLock.packages['node_modules/trac-msb'].version, '0.2.28');
   assert.equal(packageLock.packages['node_modules/hyperschema'].version, '1.17.1');
   assert.equal(
     packageLock.packages['node_modules/trac-peer'].resolved,
-    'git+ssh://git@github.com/Trac-Systems/trac-peer.git#4107877948179efd3d18f00e7a300ccd73cfdd07'
+    'git+ssh://git@github.com/Trac-Systems/trac-peer.git#6602492ba0d9ed75dc87da5126042148e21ce8aa'
   );
   assert.equal(
     packageLock.packages['node_modules/trac-msb'].resolved,
-    'git+ssh://git@github.com/Trac-Systems/main_settlement_bus.git#23ce0d7fa0e428856bda2c307bfec5cedf3c16f8'
+    'git+ssh://git@github.com/Trac-Systems/main_settlement_bus.git#a8226b4ddfd5fab4643aadd02dee9f09b5355509'
   );
 });
 

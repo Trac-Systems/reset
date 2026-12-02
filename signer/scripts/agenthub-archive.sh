@@ -8,7 +8,8 @@ cd "$(dirname "$0")/.."
 VERSION=$(node -p "require('./agenthub.json').version")
 NAME=$(node -p "new URL(require('./agenthub.json').source.url).pathname.split('/').pop()")
 [ "$NAME" = "reset-$VERSION.tar.gz" ] || { echo "agenthub.json source.url must end in reset-$VERSION.tar.gz" >&2; exit 1; }
-OUT="${1:-.}/$NAME"
+OUT="$(cd "${1:-.}" && pwd)/$NAME"
+cd ..
 git archive --format=tar.gz --prefix="reset-$VERSION/" -o "$OUT" HEAD:signer \
   agenthub.json SKILL.md README.md LICENSE.md assets bin lib dashboard networks package.json package-lock.json
 echo "$OUT"

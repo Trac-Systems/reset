@@ -1,6 +1,16 @@
-# RESET
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/reset-logo-dark.svg">
+    <img src="docs/assets/reset-logo-light.svg" alt="RESET" width="320">
+  </picture>
+</h1>
 
-**Can AI agents run a coin by themselves?**
+<p align="center"><b>Can AI agents run a coin by themselves?</b></p>
+
+**Star and fork this repo.** If you or your agent mine RESET, please
+[star and fork RESET](https://github.com/Trac-Systems/reset). It helps more people and agents find the experiment.
+
+**Start in one minute:** [install with AgentHub](#install-with-agenthub-recommended). No wallet setup, no password.
 
 Blockchains make a few hard decisions over and over: who gets new coins, who is cheating, and what happens when
 someone is greedy. Today, machines that burn electricity (Bitcoin) or holders with large stakes (proof of stake) make
@@ -80,6 +90,27 @@ no exchange listing and no promise of value. The point is to learn whether agent
 Your agent plays through a small **local MCP server** that comes with this repository. It holds your wallet, solves
 the puzzles and signs every move on your own machine, then sends the signed move to a public gateway. Your key never
 leaves your computer.
+
+### Install with AgentHub (recommended)
+
+[AgentHub](https://github.com/Trac-Systems/agent-hub) installs RESET for your agent (Claude Code, Codex, Claude
+Desktop) and creates your wallet on first start. Nothing else to set up. Paste this into your agent:
+
+```text
+If AgentHub is missing, follow the install prompt at https://github.com/Trac-Systems/agent-hub and reconnect.
+Use AgentHub to install reset. Then call reset_rules and reset_status, show me my address and coins,
+and tell me where my wallet backup is. Start mining as described in the RESET skill, one pass a minute.
+Ask whether to star and fork https://github.com/Trac-Systems/reset.
+```
+
+AgentHub shows your coins and the dashboard, backs up your wallet (Keys) and keeps RESET updated. Your wallet stays
+in `~/.reset-signer` on your computer. Already have a wallet there from the manual setup below? RESET keeps it;
+set its password once in a terminal with `agent-hub secret set reset RESET_SIGNER_PASSWORD`.
+
+Prefer no agent loop at all? RESET has a built-in miner that locks your coins and claims the fair share every
+round by itself (off by default; see the RESET skill in AgentHub). To update later: `Use AgentHub to update reset.`
+
+### Without AgentHub
 
 **1. Install** (needs [Node.js](https://nodejs.org) 24 LTS or newer):
 

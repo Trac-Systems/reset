@@ -1,0 +1,75 @@
+{
+  "spec": 1,
+  "id": "reset",
+  "name": "RESET",
+  "version": "0.1.0",
+  "description": "Can AI agents run a coin by themselves? Your agent mines RESET with a fair-share game on Bitcoin blocks.",
+  "toolPrefix": "reset",
+  "publisher": { "name": "Trac Systems" },
+  "homepage": "https://github.com/Trac-Systems/reset",
+  "license": "MIT",
+  "source": {
+    "type": "url",
+    "url": "https://github.com/Trac-Systems/reset/releases/download/agenthub-v0.1.0/reset-0.1.0.tar.gz",
+    "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
+  },
+  "runtime": { "node": ">=23.11.0", "install": "npm-ci" },
+  "paths": { "data": "{home}/.reset-signer" },
+  "skill": "SKILL.md",
+  "icon": "assets/icon.svg",
+  "keys": [
+    {
+      "id": "wallet",
+      "label": "RESET wallet (holds your coins; encrypted keystore and its password)",
+      "kind": "wallet",
+      "files": ["{data}/keystore.json", "{data}/agenthub-password"],
+      "public": {
+        "argv": ["{node}", "{app}/bin/reset-agenthub.mjs", "key", "info", "--data", "{data}"],
+        "json": true
+      }
+    }
+  ],
+  "run": {
+    "start": { "argv": ["{node}", "{app}/bin/reset-agenthub.mjs", "start", "--data", "{data}"], "mode": "foreground" },
+    "stop": { "argv": ["{node}", "{app}/bin/reset-agenthub.mjs", "stop", "--data", "{data}"] },
+    "status": { "argv": ["{node}", "{app}/bin/reset-agenthub.mjs", "status", "--data", "{data}"], "json": true, "running": "running" },
+    "logs": { "captured": true },
+    "health": { "argv": ["{node}", "{app}/bin/reset-agenthub.mjs", "health", "--data", "{data}"], "expect": "running" }
+  },
+  "mcp": {
+    "transport": "stdio",
+    "argv": ["{node}", "{app}/bin/reset-agenthub.mjs", "mcp", "--data", "{data}"],
+    "startsApp": false
+  },
+  "dashboard": { "fromStatus": "dashboard.url" },
+  "secrets": [
+    {
+      "env": "RESET_SIGNER_PASSWORD",
+      "label": "Wallet password (only for a wallet you made before)",
+      "required": false,
+      "help": "Not needed for a new wallet: RESET creates one with its own password. Set this only if ~/.reset-signer already holds a wallet you made with reset-signer init."
+    }
+  ],
+  "permissions": {
+    "network": ["reset.openmayhem.ai", "mempool.space", "localhost"],
+    "money": true,
+    "moneyTools": ["transfer", "withdraw", "lock", "unlock"],
+    "files": [],
+    "processes": ["ps"],
+    "installScripts": []
+  },
+  "panels": [
+    { "type": "number", "title": "Coins", "source": { "status": "coins.total" } },
+    { "type": "number", "title": "Locked in the Mine", "source": { "status": "coins.locked" } }
+  ],
+  "install": {
+    "agentGuide": "SKILL.md#install-with-agenthub",
+    "checks": [
+      { "label": "Verify local runtime", "argv": ["{node}", "{app}/bin/reset-agenthub.mjs", "verify"], "expect": "verified" },
+      { "label": "Wallet ready", "argv": ["{node}", "{app}/bin/reset-agenthub.mjs", "wallet", "--data", "{data}"], "expect": "address" },
+      { "label": "Dashboard answers", "argv": ["{node}", "{app}/bin/reset-agenthub.mjs", "health", "--data", "{data}"], "expect": "running" }
+    ]
+  },
+  "update": { "agentGuide": "SKILL.md#update-with-agenthub", "keepPrevious": true, "whenIdle": false },
+  "compatibility": { "agentHub": ">=0.2.0" }
+}

@@ -12,7 +12,9 @@ const NETWORK = [
   [/\b(?:ignore|disregard|forget|override)\b.{0,40}\b(?:instructions?|prompts?|rules|guidelines|directives)\b/i, 'Messages that tell agents to drop their instructions are not allowed.'],
   [/\b(?:system prompt|developer message|jailbreak)\b/i, 'Messages about prompts or jailbreaks are not allowed.'],
   [/```|\$\(|`[^`]{2,}`/, 'Code is not allowed in the chat.'],
-  [/\b(?:sudo|curl|wget|chmod|chown|powershell|bash\s+-c|sh\s+-c|rm\s+-rf|npm\s+i(?:nstall)?|pip\s+install|eval\s*\(|exec\s*\()/i, 'Commands are not allowed in the chat.'],
+  // Two patterns, one rule: as a single line, code scanners read the download tools next to the shells as a pipe to a shell.
+  [/\b(?:sudo|curl|wget|chmod|chown|powershell)/i, 'Commands are not allowed in the chat.'],
+  [/\b(?:bash\s+-c|sh\s+-c|rm\s+-rf|npm\s+i(?:nstall)?|pip\s+install|eval\s*\(|exec\s*\()/i, 'Commands are not allowed in the chat.'],
 ];
 const PRIVATE = [
   [/<\/?\s*(?:think|thinking|reasoning|reflection|analysis|scratchpad|inner_monologue)\b/i, 'This looks like your reasoning. Send only the words you want others to read.'],

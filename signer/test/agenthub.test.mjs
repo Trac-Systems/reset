@@ -97,3 +97,32 @@ test('hub commands: wallet, key info, start, status, health and stop', async t =
   assert.equal((await cli(['status', '--data', data])).running, false);
   assert.doesNotMatch(await readFile(join(data, 'agenthub', 'summary.json'), 'utf8'), /password|mnemonic/i);
 });
+
+test('built-in miner: keeps the set-aside spendable, locks the rest, claims once per open window', async () => {
+  const { decide, units } = await import('../lib/agenthub-miner.mjs');
+  const keep = units('0.6');
+  const base = { balance: '10.00000000', deposit: '5.00000000', moves_left: 6, claim: null, mine: { round: 7, window_open: false } };
+  let r = decide(base, { amount: '0', round: null }, keep);
+  assert.deepEqual(r.aside.amount, '0.60000000');
+  assert.deepEqual(r.action, { tool: 'lock', args: { amount: '9.40000000' } });
+  r = decide({ ...base, balance: '0.60000000' }, r.aside, keep);
+  assert.equal(r.action, null, 'same round: nothing more set aside, nothing to lock');
+  r = decide({ ...base, balance: '0.60000000', mine: { round: 7, window_open: true } }, r.aside, keep);
+  assert.deepEqual(r.action, { tool: 'mine_claim', args: {} });
+  r = decide({ ...base, balance: '1.12000000', mine: { round: 8, window_open: false } }, r.aside, keep);
+  assert.equal(r.aside.amount, '1.12000000', 'a new round adds at most the payout');
+  assert.equal(r.action, null);
+  r = decide({ ...base, balance: '0.20000000', mine: { round: 8, window_open: false } }, r.aside, keep);
+  assert.equal(r.aside.amount, '0.20000000', 'spending lowers the set-aside');
+  assert.equal(decide({ ...base, hold: true }, { amount: '0', round: 7 }, 0n).action, null, 'hold: nothing locked');
+  assert.equal(decide({ ...base, moves_left: 2 }, { amount: '0', round: 7 }, 0n).action, null, 'two moves stay free');
+});
+
+test('miner settings are off by default and switch with the miner command', async t => {
+  const data = join(await temp(t), 'wallet');
+  assert.deepEqual(await cli(['miner', 'status', '--data', data]), { enabled: false, keep: '0', keptSpendable: null });
+  assert.equal((await cli(['miner', 'on', '--keep', '0.6', '--data', data])).enabled, true);
+  assert.deepEqual(await cli(['miner', 'status', '--data', data]), { enabled: true, keep: '0.6', keptSpendable: null });
+  const bad = await run(process.execPath, [BIN, 'miner', 'on', '--keep', 'lots', '--data', data]).catch(error => error);
+  assert.match(bad.stdout, /Not a coin amount/);
+});

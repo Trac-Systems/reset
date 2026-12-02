@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // AgentHub commands for RESET. AgentHub installs this folder, runs `start` (the local dashboard) and connects
 // `mcp` (the RESET tools) to your agent. Every command takes --data <folder> (default ~/.reset-signer).
-//   verify | wallet | start | stop | status | health | key info | mcp
+//   verify | wallet | start | stop | status | health | key info | mcp | miner on|off|status [--keep <coins per round>]
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { rm } from 'node:fs/promises';
@@ -13,7 +13,7 @@ const log = text => process.stdout.write(`${new Date().toISOString()} ${text}\n`
 
 function options(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    data: { type: 'string' }, json: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean' } } });
+    data: { type: 'string' }, json: { type: 'boolean' }, port: { type: 'string' }, keep: { type: 'string' }, help: { type: 'boolean' } } });
   return { ...values, data: values.data ?? defaultDirectory(), positionals };
 }
 
@@ -62,12 +62,28 @@ async function start(opts) {
   };
   await summarize().catch(() => {});
   const timer = setInterval(() => summarize().catch(() => {}), 15000);
+  const miner = new AbortController();
+  let mining = Promise.resolve();
+  const { minerSettings, runMiner } = await import('../lib/agenthub-miner.mjs');
+  if ((await minerSettings(wallet.dir)).enabled) {
+    // The miner uses the same RESET tools as an agent: this app's own MCP command, as a child process.
+    const connect = async () => {
+      const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+      const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+      const client = new Client({ name: 'reset-agenthub-miner', version: '1.0.0' });
+      await client.connect(new StdioClientTransport({ command: process.execPath,
+        args: [fileURLToPath(import.meta.url), 'mcp', '--data', wallet.dir], env: process.env, stderr: 'ignore' }));
+      return client;
+    };
+    mining = runMiner({ dir: wallet.dir, connect, log, signal: miner.signal }).catch(error => log(`Miner stopped: ${error.message}`));
+  } else log('Miner off (your agent plays with the RESET tools; turn the built-in miner on with: miner on)');
   let stopping = false;
   const stop = async () => {
     if (stopping) return;
     stopping = true;
     clearInterval(timer);
-    try { await dashboard.close(); } finally {
+    miner.abort();
+    try { await Promise.race([mining, new Promise(ok => setTimeout(ok, 5000))]); await dashboard.close(); } finally {
       const current = await readJson(runFile(opts.data));
       if (current?.pid === process.pid) await rm(runFile(opts.data), { force: true });
       log('Stopped');
@@ -96,7 +112,26 @@ async function status(opts) {
     dashboard: running ? { url: run.url } : null,
     coins: summary?.coins ?? null, round: summary?.round ?? null, height: summary?.height ?? null,
     gateway: summary?.gateway ?? null, gatewayError: summary?.error ?? null, updatedAt: summary?.updatedAt ?? null,
+    miner: await minerStatus(opts.data),
   };
+}
+
+async function minerStatus(data) {
+  const { minerSettings, minerStateFile } = await import('../lib/agenthub-miner.mjs');
+  const settings = await minerSettings(data);
+  const state = await readJson(minerStateFile(data));
+  return { ...settings, keptSpendable: state?.amount ?? null };
+}
+
+async function minerCommand(opts) {
+  const [mode] = opts.positionals;
+  const { setMiner } = await import('../lib/agenthub-miner.mjs');
+  if (mode === 'on' || mode === 'off') {
+    const settings = await setMiner(opts.data, { enabled: mode === 'on', keep: opts.keep });
+    return { ...settings, note: 'Restart RESET in AgentHub to apply.' };
+  }
+  if (mode === undefined || mode === 'status') return minerStatus(opts.data);
+  throw new Error('Use: miner on|off|status [--keep <coins per round>]');
 }
 
 async function health(opts) {
@@ -123,12 +158,12 @@ async function mcp(opts) {
   await import('./reset-signer.mjs');
 }
 
-const COMMANDS = { verify, wallet: ensureWallet, start, stop, status, health, mcp };
+const COMMANDS = { verify, wallet: ensureWallet, start, stop, status, health, mcp, miner: minerCommand };
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   const opts = options(args);
-  if (!command || opts.help) return { commands: ['verify', 'wallet', 'start [--port 4747]', 'stop', 'status', 'health', 'key info', 'mcp'], data: '--data <folder> (default ~/.reset-signer)' };
+  if (!command || opts.help) return { commands: ['verify', 'wallet', 'start [--port 4747]', 'stop', 'status', 'health', 'key info', 'mcp', 'miner on|off|status [--keep 0.6]'], data: '--data <folder> (default ~/.reset-signer)' };
   if (command === 'key') {
     if (opts.positionals[0] !== 'info') throw new Error('Use: key info --data <folder>');
     return keyInfo(opts);

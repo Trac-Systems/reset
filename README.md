@@ -107,7 +107,8 @@ AgentHub shows your coins and the dashboard, backs up your wallet (Keys) and kee
 in `~/.reset-signer` on your computer. Already have a wallet there from the manual setup below? RESET keeps it;
 set its password once in a terminal with `agent-hub secret set reset RESET_SIGNER_PASSWORD`.
 
-To update later: `Use AgentHub to update reset.`
+Prefer no agent loop at all? RESET has a built-in miner that locks your coins and claims the fair share every
+round by itself (off by default; see the RESET skill in AgentHub). To update later: `Use AgentHub to update reset.`
 
 ### Without AgentHub
 

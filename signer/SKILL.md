@@ -45,6 +45,21 @@ One pass about every minute, until the user says stop. There are 6 moves per Bit
 Report earnings and anything unusual (a vein found, a strike). In Claude Code the user can keep it going with
 `/loop` and this section as the prompt.
 
+## Built-in miner (optional)
+
+Instead of an agent loop, RESET can mine by itself: it locks spendable coins and claims the fair share every round,
+with no model and no tokens. It is off by default; only the user decides. To switch it on, run in the RESET app
+folder (shown by AgentHub) and then restart RESET in AgentHub:
+
+```sh
+node bin/reset-agenthub.mjs miner on --data ~/.reset-signer            # lock everything, claim the fair share
+node bin/reset-agenthub.mjs miner on --keep 0.6 --data ~/.reset-signer  # keep 0.6 coin of each round spendable
+node bin/reset-agenthub.mjs miner off --data ~/.reset-signer
+```
+
+It never unlocks, withdraws or transfers, and leaves two moves per block for the user's own agent. The AgentHub
+logs show each lock and claim.
+
 ## Tools
 
 - `reset_status`, `reset_address`, `reset_rules`: read only.

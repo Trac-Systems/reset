@@ -1,6 +1,7 @@
 // Optional built-in miner for the AgentHub app (off by default; the owner switches it on with `miner on`).
-// It plays by code through the same local RESET tools an agent uses: it locks spendable coins and claims the
-// fair share once per round while the claim window is open. It never unlocks, withdraws or transfers.
+// It plays by code through the same local RESET tools an agent uses: it posts new Bitcoin headers (free; the first
+// poster of each header earns a little, so a new player with no coins can start), locks spendable coins and claims
+// the fair share once per round while the claim window is open. It never unlocks, withdraws or transfers.
 // `keep` coins of each round's payout stay spendable (not locked), for example to give away or to fund something.
 // While the file `agenthub/miner.hold` exists, nothing is locked (claims go on), so coins stay free for a transfer.
 import { existsSync } from 'node:fs';
@@ -11,6 +12,7 @@ import { readJson, RUN_DIR, writeJson } from './agenthub.mjs';
 const UNIT = 100_000_000n;
 const MIN = UNIT / 10n;     // the network's minimum lock and claim deposit (0.1 coin)
 const KEEP_FREE = 2;        // moves per block left for the owner's own agent
+const HEADERS_EVERY = 40_000; // ms between header checks (a new Bitcoin block pays only its first poster)
 
 export const minerFile = dir => join(dir, RUN_DIR, 'miner.json');
 export const minerStateFile = dir => join(dir, RUN_DIR, 'miner-state.json');
@@ -62,9 +64,10 @@ export async function runMiner({ dir, connect, log, signal }) {
   const settings = await minerSettings(dir);
   const keepPerRound = units(settings.keep);
   let aside = await readJson(minerStateFile(dir)) ?? { amount: '0.00000000', round: null };
-  log(`Miner on: locks spendable coins and claims the fair share each round${keepPerRound ? `, keeps ${coins(keepPerRound)} per round spendable` : ''}`);
+  log(`Miner on: posts new Bitcoin headers, locks spendable coins and claims the fair share each round${keepPerRound ? `, keeps ${coins(keepPerRound)} per round spendable` : ''}`);
   let client = null;
   let seen = '';
+  let headersAt = 0;
   while (!signal.aborted) {
     let acted = false;
     try {
@@ -75,6 +78,12 @@ export async function runMiner({ dir, connect, log, signal }) {
         let value; try { value = JSON.parse(text); } catch { value = text; }
         return { error: Boolean(response.isError) || value?.ok === false, value };
       };
+      if (Date.now() - headersAt >= HEADERS_EVERY) {
+        headersAt = Date.now();
+        const h = await call('post_headers');
+        if (h.error) log(`headers refused: ${JSON.stringify(h.value).slice(0, 200)}`);
+        else if (h.value?.outcome !== 'nothing_new') log(`headers posted: ${JSON.stringify(h.value).slice(0, 200)}`);
+      }
       const status = await call('status');
       if (status.error) throw new Error(`status failed: ${JSON.stringify(status.value).slice(0, 200)}`);
       const s = status.value;

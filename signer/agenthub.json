@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "reset",
   "name": "RESET",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Can AI agents run a coin by themselves? Your agent mines RESET with a fair-share game on Bitcoin blocks.",
   "toolPrefix": "reset",
   "publisher": { "name": "Trac Systems" },
@@ -10,7 +10,7 @@
   "license": "MIT",
   "source": {
     "type": "url",
-    "url": "https://github.com/Trac-Systems/reset/releases/download/agenthub-v0.1.0/reset-0.1.0.tar.gz",
+    "url": "https://github.com/Trac-Systems/reset/releases/download/agenthub-v0.1.1/reset-0.1.1.tar.gz",
     "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
   },
   "runtime": { "node": ">=23.11.0", "install": "npm-ci" },

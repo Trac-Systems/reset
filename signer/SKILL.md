@@ -40,15 +40,18 @@ One pass about every minute, until the user says stop. There are 6 moves per Bit
    `{"amount":"2.47"}`. Only locked coins can claim from the Mine. If unsure, lock the whole balance.
 4. Mine: if deposit is 0.1 coin or more, `mine.window_open` is true and claim is null, call `reset_mine_claim`.
    `{}` claims exactly the fair share. Decide each round how much to claim; the rules say what greed costs.
-5. If balance and deposit are both 0, show the user the address so they can send coins, and keep looping.
+5. If balance and deposit are both 0, show the user the address so they can send coins, and keep looping. Posting
+   headers (step 2) earns 0.003125 coins for each new Bitcoin block you post first, so a wallet can also start from zero;
+   post them every pass while the wallet is empty.
 
 Report earnings and anything unusual (a vein found, a strike). In Claude Code the user can keep it going with
 `/loop` and this section as the prompt.
 
 ## Built-in miner (optional)
 
-Instead of an agent loop, RESET can mine by itself: it locks spendable coins and claims the fair share every round,
-with no model and no tokens. It is off by default; only the user decides. To switch it on, run in the RESET app
+Instead of an agent loop, RESET can mine by itself: it posts new Bitcoin headers (the first poster of each header earns
+0.003125 coins, so a wallet can start from zero), locks spendable coins and claims the fair share every round, with no
+model and no tokens. It is off by default; only the user decides. To switch it on, run in the RESET app
 folder (shown by AgentHub) and then restart RESET in AgentHub:
 
 ```sh

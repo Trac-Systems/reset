@@ -44,8 +44,13 @@ function gatewayOrigin(value) {
   return url.href.replace(/\/+$/, '');
 }
 
+// AgentHub shows the dashboard inside its own local page; only a loopback hub origin may frame it.
+const LOOPBACK_ORIGIN = /^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]{1,5}$/;
+
 export async function startDashboard({ port = DEFAULT_PORT, address, directory, gateway, env = process.env,
-  interval = INTERVAL, now = Date.now, maxSamples } = {}) {
+  interval = INTERVAL, now = Date.now, maxSamples, frameAncestor } = {}) {
+  if (frameAncestor !== undefined && !LOOPBACK_ORIGIN.test(frameAncestor)) throw new Error('frameAncestor must be a loopback http origin');
+  const frame = frameAncestor ? { ancestors: frameAncestor, headers: {} } : { ancestors: "'none'", headers: { 'x-frame-options': 'DENY' } };
   const dir = resolve(directory ?? join(homedir(), '.reset-signer'));
   const addr = address || env.RESET_ADDRESS || await keystoreAddress(dir);
   if (addr != null && !ADDRESS.test(addr)) throw new Error('Address must be a 64-character lowercase hex public key');
@@ -90,8 +95,8 @@ export async function startDashboard({ port = DEFAULT_PORT, address, directory, 
     else if (path === '/fragment') body = renderMain(snap, now());
     else { res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Not found'); return; }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
-      'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
-      'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY' });
+      'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${frame.ancestors}`,
+      'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', ...frame.headers });
     res.end(req.method === 'HEAD' ? undefined : body);
   });
   await refresh();

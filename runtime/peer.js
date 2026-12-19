@@ -25,7 +25,7 @@ export const TX_POOL_MAX_SIZE = 10_000;
 async function walletAt(filename, WalletClass, options) {
   fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
   const wallet = new WalletClass(options); await wallet.ready;
-  if (fs.existsSync(filename)) wallet.importFromFile(filename, b4a.alloc(0));
+  if (fs.existsSync(filename)) await wallet.importFromFile(filename, b4a.alloc(0));
   else {
     await wallet.generateKeyPair(null, options.derivationPath);
     wallet.exportToFile(filename, b4a.alloc(0));

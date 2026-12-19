@@ -320,7 +320,8 @@ test('repeated session replacement keeps listener and connection tracking bounde
     f.setTime(cycle * 30000); await f.monitor.check(); await f.monitor.discovering;
     assert.equal(old.destroys, 1);
     await f.monitor.check(); await f.monitor.discovering;
-    assert.equal(old.listenerCount('close'), 1, 'only the upstream manager listener remains');
+    // trac-msb 0.2.34 removes its own close listener with the entry, so a replaced session keeps none.
+    assert.equal(old.listenerCount('close'), 0, 'no close listener remains on a replaced session');
     assert.ok(f.monitor.connections.size <= 3);
     const current = f.manager.getConnection(f.keys[2]);
     current.protocolSession.preferredProtocol = 'legacy'; old = current;

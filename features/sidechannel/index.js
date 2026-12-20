@@ -1271,6 +1271,7 @@ class Sidechannel extends Feature {
 
       connection.on('close', () => {
         this.connections.delete(connection);
+        this.rateLimits.delete(connection);
       });
     });
 
@@ -1317,6 +1318,7 @@ class Sidechannel extends Feature {
     this.started = false;
     this._dhtBootPromise = null;
     this.connections.clear();
+    this.rateLimits.clear();
     // Nothing is on the swarm any more: drop announced state (a later start()
     // re-announces from scratch) and release pending waiters with a truthful
     // "not joined" instead of leaving them hanging.
